@@ -3,6 +3,8 @@ package tracing
 import (
 	"context"
 	"errors"
+	"sync/atomic"
+
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
@@ -10,6 +12,18 @@ import (
 
 type Tracer struct{}
 type serviceName struct{}
+
+// undefinedServiceName is what GetServiceName reports before SetupOTelSDK runs.
+const undefinedServiceName = "undefined-service-name"
+
+// defaultServiceName is the service name SetupOTelSDK was given.
+//
+// SetupOTelSDK also stores the name on the context it returns, but only that
+// context and its descendants carry it. A request context comes from the HTTP
+// server, not from the setup context, so before this fallback every tracer
+// created on a request path was named "undefined-service-name" -- which is what
+// Tempo showed as the instrumentation library on every span.
+var defaultServiceName atomic.Value // string
 
 type Provider struct {
 	TracerProvider trace.TracerProvider
@@ -48,15 +62,22 @@ func SetupOTelSDK(ctx context.Context, config TracingConfig) (func(context.Conte
 	// save tracer to ctx
 	ctx = context.WithValue(ctx, Tracer{}, tracer)
 	ctx = context.WithValue(ctx, serviceName{}, config.ServiceName)
+	defaultServiceName.Store(config.ServiceName)
 
 	return shutdown, ctx, nil
 }
 
+// GetServiceName returns the service name stored on ctx, falling back to the
+// one SetupOTelSDK was configured with, so contexts that do not descend from
+// the setup context still resolve it.
 func GetServiceName(ctx context.Context) string {
-	if ctx.Value(serviceName{}) == nil {
-		return "undefined-service-name"
+	if name, ok := ctx.Value(serviceName{}).(string); ok && name != "" {
+		return name
 	}
-	return ctx.Value(serviceName{}).(string)
+	if name, ok := defaultServiceName.Load().(string); ok && name != "" {
+		return name
+	}
+	return undefinedServiceName
 }
 
 func newPropagator() propagation.TextMapPropagator {
@@ -66,12 +87,13 @@ func newPropagator() propagation.TextMapPropagator {
 	)
 }
 
+// TracerFromContext returns the tracer stored on ctx, or one named after the
+// service when ctx carries none. otel.Tracer returns the same tracer for the
+// same name, so creating one per call costs nothing.
 func TracerFromContext(ctx context.Context) trace.Tracer {
-	// check if the tracer is in the context, if not create a new one
-	if ctx.Value(Tracer{}) == nil {
-		tracer := otel.Tracer(GetServiceName(ctx))
-		ctx = context.WithValue(ctx, Tracer{}, tracer)
+	if tracer, ok := ctx.Value(Tracer{}).(trace.Tracer); ok {
+		return tracer
 	}
 
-	return ctx.Value(Tracer{}).(trace.Tracer)
+	return otel.Tracer(GetServiceName(ctx))
 }
