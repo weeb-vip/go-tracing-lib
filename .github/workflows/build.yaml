@@ -38,6 +38,12 @@ jobs:
           args: --timeout=5m --modules-download-mode=readonly
           skip-pkg-cache: true
           skip-build-cache: true
+          # Lint with the Go from setup-go above. Left to itself, v2 of this
+          # action installs the newest stable Go (1.27 now), whose export data
+          # the prebuilt golangci-lint cannot read: it fails with "could not
+          # import sync/atomic ... export data version 5 is greater than maximum
+          # supported version 2" on any package that imports the stdlib.
+          skip-go-installation: true
 
 
       - name: Test and generate code coverage
